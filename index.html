@@ -442,7 +442,7 @@
 								<i class="fas fa-box absolute -right-2 -bottom-2 text-4xl opacity-10 group-hover:scale-110 transition-transform"></i>
 								<h4 class="text-white font-bold text-xs uppercase mb-1">macOS</h4>
 								<p class="text-[9px] text-cyan-400 font-black uppercase mb-4 tracking-widest" data-i18n="status_available">Disponível</p>
-								<button onclick="forceDownload('https://drive.google.com/file/d/10JVdwnr_azoXVU2f_WNsw3Gp2yJHxQwL/view?usp=sharing', 'SyncPulse-2.7.dmg')" 
+								<button onclick="forceDownload('https://drive.usercontent.google.com/download?id=10JVdwnr_azoXVU2f_WNsw3Gp2yJHxQwL&export=download&confirm=t', 'SyncPulse-2.7.dmg')" 
 								   class="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-white bg-cyan-600 hover:bg-cyan-500 px-4 py-2 rounded-lg transition-all">
 									<i class="fas fa-download"></i> Download
 								</button>
@@ -453,7 +453,7 @@
 								<i class="fas fa-box absolute -right-2 -bottom-2 text-4xl opacity-10 group-hover:scale-110 transition-transform"></i>
 								<h4 class="text-white font-bold text-xs uppercase mb-1">Linux</h4>
 								<p class="text-[9px] text-cyan-400 font-black uppercase mb-4 tracking-widest" data-i18n="status_available">Disponível</p>
-								<button onclick="forceDownload('https://drive.google.com/file/d/1EQ_Bf-br5eV3sBYSe_SEVjlQGUQMJ7EO/view?usp=sharing')" 
+								<button onclick="forceDownload('https://drive.usercontent.google.com/download?id=1EQ_Bf-br5eV3sBYSe_SEVjlQGUQMJ7EO&export=download&confirm=t', 'SyncPulse-Linux')" 
 								   class="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-white bg-cyan-600 hover:bg-cyan-500 px-4 py-2 rounded-lg transition-all">
 									<i class="fas fa-download"></i> Download
 								</button>
@@ -920,21 +920,16 @@
 			document.documentElement.lang = lang;
 		}
 		
-		function forceDownload(url, filename) {
-			fetch(url)
-				.then(response => response.blob())
-				.then(blob => {
-					const blobUrl = window.URL.createObjectURL(blob);
-					const a = document.createElement('a');
-					a.style.display = 'none';
-					a.href = blobUrl;
-					a.download = filename; // Força o nome do ficheiro
-					document.body.appendChild(a);
-					a.click();
-					window.URL.revokeObjectURL(blobUrl);
-					document.body.removeChild(a);
-				})
-				.catch(() => alert('Erro ao descarregar o ficheiro.'));
+		function forceDownload(url, filename = '') {
+			// O link direto devolve Content-Disposition: attachment; o clique
+			// programático inicia o download sem abrir uma nova janela/aba.
+			const link = document.createElement('a');
+			link.href = url;
+			link.download = filename;
+			link.style.display = 'none';
+			document.body.appendChild(link);
+			link.click();
+			link.remove();
 		}
 		
 		window.onload = () => {
