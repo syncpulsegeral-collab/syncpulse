@@ -92,7 +92,7 @@ IS_MACOS = platform.system() == "Darwin"
 # ficheiro (ex: "SyncPulse v2.1_Setup.exe" -> APP_VERSION = "2.1"), já que
 # main.py viaja dentro do próprio instalador e é ele que diz à app "em que
 # versão estou eu, a correr agora".
-APP_VERSION = "3.4"
+APP_VERSION = "3.5"
 UPDATE_REPO = "syncpulsegeral-collab/syncpulse"
 UPDATE_DIR = "Downloads/Windows"
 UPDATE_FILENAME_RE = re.compile(r"^SyncPulse v([0-9]+(?:\.[0-9]+)*)_Setup\.exe$", re.IGNORECASE)
@@ -393,6 +393,14 @@ def get_initial_state():
 STATE = get_initial_state()
 PROCESSES = {}
 TASK_LOCKS = {}
+# A Box roda os refresh tokens: cada refresh token só pode ser utilizado uma
+# vez.  Por isso, duas chamadas rclone para a mesma cloud (por exemplo uma
+# sincronização e uma consulta de quota) não podem correr ao mesmo tempo.
+# Estes locks são por remote, não globais: Google/OneDrive e duas clouds Box
+# diferentes continuam a funcionar em paralelo.
+BOX_REMOTE_LOCKS = {}
+BOX_REMOTE_LOCKS_GUARD = threading.Lock()
+REMOTE_QUOTA_CACHE = {}
 WATCHERS = {}
 REALTIME_HANDLES = {}
 APP_LOOP = None
@@ -400,6 +408,35 @@ REALTIME_DEBOUNCE_SECONDS = 2.0
 REMOTE_POLL_SECONDS = 30
 CLOUD_STATE_CACHE = {}
 HEALTH_CACHE = []
+
+
+def _box_remote_key(remote_name):
+    """Normaliza o nome de um remote para partilhar o mesmo lock Box."""
+    return str(remote_name or "").strip().rstrip(":").lower()
+
+
+def _get_box_remote_lock(remote_name):
+    key = _box_remote_key(remote_name)
+    if not key:
+        return None
+    with BOX_REMOTE_LOCKS_GUARD:
+        return BOX_REMOTE_LOCKS.setdefault(key, threading.Lock())
+
+
+async def acquire_box_remote_lock(remote_name):
+    """Espera sem bloquear o servidor até poder usar um remote Box."""
+    lock = _get_box_remote_lock(remote_name)
+    if lock is not None:
+        await asyncio.to_thread(lock.acquire)
+    return lock
+
+
+def try_acquire_box_remote_lock(remote_name):
+    """Tenta reservar uma Box sem esperar; usado por pedidos da interface."""
+    lock = _get_box_remote_lock(remote_name)
+    if lock is not None and lock.acquire(blocking=False):
+        return lock
+    return None
 
 
     
@@ -1846,8 +1883,18 @@ async def rclone_worker(task, manual_simulate=False):
 
         operation_type = "Simulação" if manual_simulate else "Sincronização"
         operation_succeeded = False
+        box_lock = None
         try:
             r_type = get_remote_type(task['remote'].split(":")[0])
+            if r_type == "box":
+                # Mantém uma única operação rclone por cloud Box. Assim um
+                # refresh automático durante a cópia não pode invalidar o
+                # refresh token usado por outra tarefa dessa mesma cloud.
+                STATE["running"][tid] = "waiting"
+                await manager.broadcast({"type": "update", "state": STATE})
+                box_lock = await acquire_box_remote_lock(task['remote'])
+                STATE["running"][tid] = "active"
+                await manager.broadcast({"type": "update", "state": STATE})
             if task.get('type') == 'bisync':
                 # A fila mostra a união dos dois lados, uma única vez por ficheiro.
                 STATE["all_files"][tid] = await list_bisync_files(task['local'], task['remote'])
@@ -1893,6 +1940,8 @@ async def rclone_worker(task, manual_simulate=False):
         except Exception as e:
             record_task_error(task, tid, e)
         finally:
+            if box_lock is not None:
+                box_lock.release()
             completed_at = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
             # Determina se houve erro real
             had_error = not operation_succeeded
@@ -2518,14 +2567,28 @@ async def answer_remote_create(session_id: str, req: Request):
         # guardado diretamente na configuração já existente.
         if session.get("operation") == "refresh_token":
             name = session["name"]
+            box_lock = None
+            if str(session.get("type") or "").lower() == "box":
+                # Não trocar o token gravado enquanto uma sincronização ainda
+                # o está a usar. O utilizador pode voltar a carregar no botão
+                # quando a tarefa acabar, sem perder a autorização nova.
+                box_lock = try_acquire_box_remote_lock(name)
+                if box_lock is None:
+                    return JSONResponse(status_code=409, content={
+                        "message": "Há uma sincronização Box em curso. Aguarda que termine antes de renovar o token."
+                    })
             session["status"] = "working"
             # Sem esta flag, o rclone pode pedir confirmação/opções extra
             # depois de já gravar o token, deixando o processo bloqueado até
             # ao timeout e fazendo o frontend reportar uma falsa falha.
-            out, err, code = run_rclone_raw(
-                ["config", "update", name, f"token={value}", "--non-interactive"],
-                timeout=30,
-            )
+            try:
+                out, err, code = run_rclone_raw(
+                    ["config", "update", name, f"token={value}", "--non-interactive"],
+                    timeout=30,
+                )
+            finally:
+                if box_lock is not None:
+                    box_lock.release()
             if code != 0:
                 session["status"] = "error"
                 session["error"] = err or out or "Não foi possível guardar o novo token."
@@ -2665,9 +2728,17 @@ def system_home_endpoint():
 @app.get("/api/browse/cloud")
 def browse_cloud_endpoint(remote: str, path: str = ""):
     """Lista as pastas dentro de uma cloud específica."""
+    clean_name = remote.replace(":", "")
+    box_lock = None
     try:
+        if get_remote_type(clean_name) == "box":
+            box_lock = try_acquire_box_remote_lock(clean_name)
+            if box_lock is None:
+                # O explorador pode tentar novamente; não iniciamos um rclone
+                # concorrente só para listar pastas durante uma sincronização.
+                return []
         # Garante que o nome do remote tem os dois pontos no final
-        remote_name = remote.replace(":", "") + ":"
+        remote_name = clean_name + ":"
         res = subprocess.check_output([
             RCLONE_EXE, "--config", RCLONE_CONFIG, "lsd", 
             f"{remote_name}{path.lstrip('/')}"
@@ -2677,6 +2748,9 @@ def browse_cloud_endpoint(remote: str, path: str = ""):
     except Exception as e:
         print(f"Erro ao navegar na cloud {remote}: {e}")
         return []
+    finally:
+        if box_lock is not None:
+            box_lock.release()
 
 def get_remote_type(remote_name):
     try:
@@ -2686,13 +2760,25 @@ def get_remote_type(remote_name):
     except: pass
     return "unknown"
 
-async def check_single_remote(remote_name):
+async def check_single_remote(remote_name, remote_type=None):
+    box_lock = None
     try:
+        if str(remote_type or "").lower() == "box":
+            # O estado é meramente informativo; durante uma sincronização não
+            # vale a pena disputar o token. Reutilizamos o último estado.
+            box_lock = try_acquire_box_remote_lock(remote_name)
+            if box_lock is None:
+                cached = next((item for item in HEALTH_CACHE if item.get("name") == remote_name), None)
+                return cached or {"name": remote_name, "status": "busy", "message": "Sincronização em curso"}
         proc = await asyncio.create_subprocess_exec(RCLONE_EXE, "--config", RCLONE_CONFIG, "lsd", f"{remote_name}:", "--max-depth", "1", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, **_hidden_subprocess_kwargs())
         stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=7.0)
         if proc.returncode == 0: return {"name": remote_name, "status": "online", "message": "OK"}
         return {"name": remote_name, "status": "offline", "message": "Erro de Token/Acesso"}
-    except: return {"name": remote_name, "status": "offline", "message": "Timeout"}
+    except:
+        return {"name": remote_name, "status": "offline", "message": "Timeout"}
+    finally:
+        if box_lock is not None:
+            box_lock.release()
 
 async def update_health_cache():
     global HEALTH_CACHE, LAST_BOX_CHECK_TIME
@@ -2720,7 +2806,7 @@ async def update_health_cache():
                         LAST_BOX_CHECK_TIME = now
                 
                 # 3. Para as outras nuvens ou se for hora de validar a Box a sério
-                remotes_to_check.append(check_single_remote(name))
+                remotes_to_check.append(check_single_remote(name, type_name))
 
         # Executa as verificações (as reais e as "falsas" da Box)
         HEALTH_CACHE = await asyncio.gather(*remotes_to_check)
@@ -2915,6 +3001,19 @@ async def _get_remote_quota(name, r_type):
     clouds e passa a ser só o tempo da mais lenta."""
     quota = {"total": 0, "used": 0, "free": 0, "supported": False}
     status, error_detail = "ok", None
+    box_lock = None
+    is_box = str(r_type or "").lower() == "box"
+    if is_box:
+        # Não deixamos a abertura da app web/móvel disparar um segundo rclone
+        # enquanto uma sincronização Box está a renovar o token. A quota é
+        # informativa, pelo que o último valor conhecido é preferível a
+        # arriscar invalidar o refresh token da cópia.
+        box_lock = try_acquire_box_remote_lock(name)
+        if box_lock is None:
+            cached = REMOTE_QUOTA_CACHE.get(_box_remote_key(name))
+            if cached is not None:
+                return dict(cached)
+            return {"name": name, "type": r_type, "quota": quota, "status": "busy", "error_detail": "sync_in_progress"}
     try:
         proc = await asyncio.create_subprocess_exec(
             RCLONE_EXE, "--config", RCLONE_CONFIG, "about", f"{name}:", "--json",
@@ -2945,7 +3044,13 @@ async def _get_remote_quota(name, r_type):
                 status, error_detail = "error", "unknown"
     except Exception:
         pass
-    return {"name": name, "type": r_type, "quota": quota, "status": status, "error_detail": error_detail}
+    finally:
+        if box_lock is not None:
+            box_lock.release()
+    result = {"name": name, "type": r_type, "quota": quota, "status": status, "error_detail": error_detail}
+    if is_box:
+        REMOTE_QUOTA_CACHE[_box_remote_key(name)] = dict(result)
+    return result
 
 
 @app.get("/api/remotes/list_with_quota")
