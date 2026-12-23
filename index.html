@@ -458,6 +458,17 @@
 									<i class="fas fa-download"></i> Download
 								</button>
 							</div>
+							
+							<!-- UmbrelOS -->
+							<div class="dash-card p-6 border-cyan-500/30 bg-cyan-500/5 relative overflow-hidden group">
+								<i class="fas fa-box absolute -right-2 -bottom-2 text-4xl opacity-10 group-hover:scale-110 transition-transform"></i>
+								<h4 class="text-white font-bold text-xs uppercase mb-1">UmbrelOS</h4>
+								<p class="text-[9px] text-cyan-400 font-black uppercase mb-4 tracking-widest" data-i18n="status_available">Disponível</p>
+								<button onclick="navigator.clipboard.writeText('https://github.com/syncpulsegeral-collab/syncpulse_umbrelOS').then(() => { const orig = this.innerHTML; this.innerHTML = '<i class=\'fas fa-check\'></i> Copiado!'; setTimeout(() => this.innerHTML = orig, 2000); })"
+								   class="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-white bg-cyan-600 hover:bg-cyan-500 px-4 py-2 rounded-lg transition-all">
+									<i class="fas fa-copy"></i> <span data-i18n="btn_copy">Copiar</span>
+								</button>
+							</div>
 						</div>
 					</div>
 				</div>
