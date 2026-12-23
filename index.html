@@ -464,7 +464,7 @@
 								<i class="fas fa-box absolute -right-2 -bottom-2 text-4xl opacity-10 group-hover:scale-110 transition-transform"></i>
 								<h4 class="text-white font-bold text-xs uppercase mb-1">UmbrelOS</h4>
 								<p class="text-[9px] text-cyan-400 font-black uppercase mb-4 tracking-widest" data-i18n="status_available">Disponível</p>
-								<button onclick="navigator.clipboard.writeText('https://github.com/syncpulsegeral-collab/syncpulse_umbrelOS').then(() => { const orig = this.innerHTML; this.innerHTML = '<i class=\'fas fa-check\'></i> Copiado!'; setTimeout(() => this.innerHTML = orig, 2000); })"
+								<button onclick="copyUrl(this, 'https://github.com/syncpulsegeral-collab/syncpulse_umbrelOS')"
 								   class="inline-flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-white bg-cyan-600 hover:bg-cyan-500 px-4 py-2 rounded-lg transition-all">
 									<i class="fas fa-copy"></i> <span data-i18n="btn_copy">Copiar</span>
 								</button>
@@ -934,6 +934,27 @@
 				}
 			});
 			document.documentElement.lang = lang;
+		}
+		
+		function copyUrl(btn, url) {
+			navigator.clipboard.writeText(url).then(() => {
+				const lang = document.documentElement.lang || 'pt';
+				const copiedText = (i18n[lang] && i18n[lang].btn_copied) || i18n.en.btn_copied;
+				const label = btn.querySelector('[data-i18n="btn_copy"]');
+				const icon = btn.querySelector('i');
+				if (!label || btn.dataset.copying) return;
+
+				btn.dataset.copying = "1";
+				if (icon) icon.className = "fas fa-check";
+				label.innerText = copiedText;
+
+				setTimeout(() => {
+					const currentLang = document.documentElement.lang || 'pt';
+					if (icon) icon.className = "fas fa-copy";
+					label.innerText = (i18n[currentLang] && i18n[currentLang].btn_copy) || i18n.en.btn_copy;
+					delete btn.dataset.copying;
+				}, 2000);
+			});
 		}
 		
 		function forceDownload(url, filename = '') {
